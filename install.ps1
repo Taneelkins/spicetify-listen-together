@@ -1,6 +1,6 @@
 # Instalador de Spotify Together Rework (la app "Listen Together" de Spicetify) para Windows.
 # Uso, en PowerShell sin permisos de administrador:
-#   iwr -useb https://raw.githubusercontent.com/Corsixs/spicetify-listen-together/main/install.ps1 | iex
+#   iwr -useb https://raw.githubusercontent.com/Taneelkins/spicetify-listen-together/main/install.ps1 | iex
 #
 # Descarga la carpeta listen-together de este repositorio, la copia en CustomApps de Spicetify,
 # la activa y ejecuta "spicetify apply", que reinicia Spotify. Sirve tambien para actualizar.
@@ -13,7 +13,7 @@
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $repo = 'Corsixs/spicetify-listen-together'
+    $repo = 'Taneelkins/spicetify-listen-together'
     $app = 'listen-together'
 
     Write-Host 'Spotify Together Rework - instalador' -ForegroundColor Cyan

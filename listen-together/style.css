@@ -996,3 +996,35 @@
   color: #ff6b6b;
   font-size: 0.8rem;
 }
+
+/* ---------- DJ ---------- */
+.lt-p-status.is-dj {
+  color: #b79bff;
+  font-weight: 700;
+}
+
+/* The DJ button is always visible to the host; the others appear on hover or keyboard focus */
+.lt-p-actions {
+  opacity: 1;
+}
+
+.lt-p-actions .lt-icon-btn:not(.lt-dj-btn) {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.lt-p:hover .lt-p-actions .lt-icon-btn,
+.lt-p-actions:focus-within .lt-icon-btn {
+  opacity: 1;
+}
+
+.lt-dj-btn.is-on {
+  color: #b79bff;
+  background: rgba(150, 110, 255, 0.18);
+  border-color: rgba(150, 110, 255, 0.5);
+}
+
+.lt-send-alt {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}

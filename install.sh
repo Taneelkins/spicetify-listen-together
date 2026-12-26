@@ -1,13 +1,13 @@
 #!/bin/sh
 # Instalador de Spotify Together Rework (la app "Listen Together" de Spicetify) para macOS y Linux.
 # Uso:
-#   curl -fsSL https://raw.githubusercontent.com/Corsixs/spicetify-listen-together/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Taneelkins/spicetify-listen-together/main/install.sh | sh
 #
 # Descarga la carpeta listen-together de este repositorio, la copia en CustomApps de Spicetify,
 # la activa y ejecuta "spicetify apply", que reinicia Spotify. Sirve tambien para actualizar.
 set -e
 
-REPO="Corsixs/spicetify-listen-together"
+REPO="Taneelkins/spicetify-listen-together"
 APP="listen-together"
 
 echo "Spotify Together Rework - instalador"

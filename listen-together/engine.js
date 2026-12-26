@@ -7,8 +7,9 @@
 (function () {
   if (window.__LT_OVERRIDE_RUNNING) return; // este código ya es la versión descargada
   var BUILD = 13;
-  var KEY = "listen-together:update";
-  var BOOT = "listen-together:update-booting";
+  // DJ fork: its own keys, so an update downloaded by the original app never replaces this one
+  var KEY = "listen-together:dj-update";
+  var BOOT = "listen-together:dj-update-booting";
   try {
     var up = JSON.parse(localStorage.getItem(KEY) || "null");
     if (!up) return;
@@ -117,6 +118,26 @@ const STRINGS = {
     sys_queued_many: "➕ {actor} añadió {name} ({count} canciones) a la cola",
     sys_paused: "⏸ {actor} pausó la canción",
     sys_resumed: "▶ {actor} reanudó la canción",
+    sys_dj_on: "🎧 {actor} hizo DJ a {name}",
+    sys_dj_off: "🎧 {actor} le quitó el DJ a {name}",
+    sys_dj_play: "▶ {actor} puso {name}",
+    sys_dj_skip: "⏭ {actor} saltó la canción",
+    info_dj_on: "Ahora eres DJ de esta sala",
+    info_dj_off: "Ya no eres DJ de esta sala",
+    info_dj_no: "No eres DJ de esta sala",
+    info_dj_queued: "Añadido a la cola de la sala",
+    info_dj_queue_failed: "No se pudo añadir a la cola",
+    info_dj_gone: "Esa sugerencia ya no existe",
+    info_dj_wait: "Demasiado rápido, espera un momento",
+    menu_dj_play: "Reproducir para la sala",
+    menu_dj_queue: "Añadir a la cola de la sala",
+    dj: "DJ",
+    make_dj: "Hacer DJ (puede poner canciones y añadirlas a la cola)",
+    remove_dj: "Quitar DJ",
+    dj_needs_app: "{name} necesita esta versión de la app (con DJ) para ser DJ",
+    dj_hint: "Eres DJ · pon una canción en Spotify y sonará para todos",
+    dj_panel: "Pon música",
+    dj_panel_hint: "Arrastra una canción aquí para la cola, o clic derecho → Añadir a la cola de la sala",
     topbar_idle: "Listen Together",
     topbar_room_one: "Listen Together · En una sala",
     topbar_room_many: "Listen Together · En una sala con {n} personas",
@@ -235,6 +256,26 @@ const STRINGS = {
     sys_queued_many: "➕ {actor} added {name} ({count} songs) to the queue",
     sys_paused: "⏸ {actor} paused the song",
     sys_resumed: "▶ {actor} resumed the song",
+    sys_dj_on: "🎧 {actor} made {name} a DJ",
+    sys_dj_off: "🎧 {actor} removed {name} as DJ",
+    sys_dj_play: "▶ {actor} played {name}",
+    sys_dj_skip: "⏭ {actor} skipped the song",
+    info_dj_on: "You're now a DJ in this room",
+    info_dj_off: "You're no longer a DJ in this room",
+    info_dj_no: "You're not a DJ in this room",
+    info_dj_queued: "Added to the room's queue",
+    info_dj_queue_failed: "Couldn't add it to the queue",
+    info_dj_gone: "That suggestion no longer exists",
+    info_dj_wait: "Too fast, wait a moment",
+    menu_dj_play: "Play for the room",
+    menu_dj_queue: "Add to the room's queue",
+    dj: "DJ",
+    make_dj: "Make DJ (can play songs and add to the queue)",
+    remove_dj: "Remove DJ",
+    dj_needs_app: "{name} needs this version of the app (with DJ) to be a DJ",
+    dj_hint: "You're a DJ · play a song in Spotify and everyone hears it",
+    dj_panel: "Pick music",
+    dj_panel_hint: "Drag a song here to queue it, or right-click → Add to the room's queue",
     topbar_idle: "Listen Together",
     topbar_room_one: "Listen Together · In a room",
     topbar_room_many: "Listen Together · In a room with {n} people",
@@ -444,7 +485,9 @@ function cleanParticipant(p) {
     avatar: safeAvatar(p.avatar),
     user: safeUser(p.user),
     ver: cleanNumber(p.ver, 0, 1000) || 0,
-    isHost: p.isHost === true
+    isHost: p.isHost === true,
+    isDj: p.isDj === true,
+    djOk: p.djOk === true
   };
 }
 
@@ -464,9 +507,11 @@ function cleanParticipants(list) {
 
 // Avisos que viajan con código para que cada uno los vea en su idioma (junto al texto en español,
 // que es lo que muestran las versiones anteriores)
-const INFO_CODES = new Set(["sent", "invalid", "dup", "full", "max", "wait"]);
+const INFO_CODES = new Set(["sent", "invalid", "dup", "full", "max", "wait",
+  "dj_on", "dj_off", "dj_no", "dj_queued", "dj_queue_failed", "dj_gone", "dj_wait"]);
 const DENY_CODES = new Set(["password", "locked", "full"]);
-const SYS_CODES = new Set(["played", "queued", "queued_many", "paused", "resumed"]);
+const SYS_CODES = new Set(["played", "queued", "queued_many", "paused", "resumed",
+  "dj_on", "dj_off", "dj_play", "dj_skip"]);
 
 function cleanSysArgs(a) {
   const args = a && typeof a === "object" ? a : {};
@@ -500,6 +545,12 @@ function cleanChatLog(list, max) {
 // Solo se siguen canciones y episodios: ni anuncios, ni archivos locales, ni otras URIs
 function cleanPlayableUri(u) {
   return typeof u === "string" && /^spotify:(track|episode):[A-Za-z0-9]{22}$/.test(u) ? u : null;
+}
+
+// What a DJ may play: a song, album or playlist (link or URI), or an episode
+function cleanDjUri(u) {
+  const ref = parseSpotifyRef(u);
+  return ref ? ref.uri : cleanPlayableUri(u);
 }
 
 const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
@@ -791,6 +842,44 @@ function playerState() {
   return { meta: trackMeta(), pos: pos, playing: playing, ts: Date.now() };
 }
 
+// ---------- DJ: telling a real pick from a song that simply ended ----------
+// A DJ plays a song in their own Spotify and the room follows. But their Spotify also changes song
+// by itself when one ends (a moment before or after the host's), and that must not count as a pick.
+const DJ_NATURAL_END_MS = 15000;   // covers Spotify's crossfade (up to 12 s)
+const DJ_HOLD_MS = 4000;           // time for the host to switch before following its state again
+let djLast = null;                 // last known position of the current song
+let djPrev = null;                 // the same for the song before it
+
+function nextQueuedUri() {
+  try {
+    const n = Spicetify.Queue && Spicetify.Queue.nextTracks && Spicetify.Queue.nextTracks[0];
+    return cleanPlayableUri(n && n.contextTrack && n.contextTrack.uri);
+  } catch (e) {
+    return null;
+  }
+}
+
+function notePlayback() {
+  try {
+    const item = Spicetify.Player.data && Spicetify.Player.data.item;
+    if (!item) return;
+    if (djLast && djLast.uri !== item.uri) djPrev = djLast;
+    djLast = { uri: item.uri, left: safeDuration() - Spicetify.Player.getProgress(), next: nextQueuedUri() };
+  } catch (e) {}
+}
+
+// "pick" (they chose a song), "next" (they pressed next with nothing of their own lined up) or null
+function classifyDjChange() {
+  const item = Spicetify.Player.data && Spicetify.Player.data.item;
+  const uri = cleanPlayableUri(item && item.uri);
+  if (!uri) return null;
+  const before = djLast && djLast.uri === uri ? djPrev : djLast;
+  // After an ad, or with nothing known about the previous song, it isn't a choice of theirs
+  if (!before || !cleanPlayableUri(before.uri)) return null;
+  if (before.left < DJ_NATURAL_END_MS && (!before.next || before.next === uri)) return null;
+  return item.provider === "autoplay" ? "next" : "pick";
+}
+
 function fmt(ms) {
   const m = Math.floor((ms || 0) / 60000);
   const s = Math.floor(((ms || 0) % 60000) / 1000);
@@ -838,9 +927,9 @@ function getClientId() {
 }
 
 // Actualizaciones: solo desde este repositorio y solo cuando el usuario pulsa "Actualizar"
-const UPDATE_KEY = "listen-together:update";
-const UPDATE_BOOT_KEY = "listen-together:update-booting";
-const REPO_RAW = "https://raw.githubusercontent.com/Corsixs/spicetify-listen-together/main/";
+const UPDATE_KEY = "listen-together:dj-update";
+const UPDATE_BOOT_KEY = "listen-together:dj-update-booting";
+const REPO_RAW = "https://raw.githubusercontent.com/Taneelkins/spicetify-listen-together/main/";
 const UPDATE_FILES = { engine: "listen-together/engine.js", ui: "listen-together/index.js", css: "listen-together/style.css" };
 const UPDATE_MAX_BYTES = 1024 * 1024;
 const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
@@ -929,6 +1018,8 @@ const Engine = {
   redirects: 0,
   redirectAt: 0,
   creator: false,
+  djCids: dict(),
+  djHold: null,
   updateAvailable: null,
   updating: false,
   resuming: null,
@@ -979,6 +1070,7 @@ const Engine = {
         creator: this.creator,
         isHost: this.isHost,
         suggestions: this.isHost ? this.suggestions : [],
+        djs: this.isHost ? Object.keys(this.djCids) : [],
         chat: this.chatLog.slice(-50),
         savedAt: Date.now()
       }));
@@ -1288,7 +1380,12 @@ const Engine = {
     this.broadcastSuggestions();
   },
 
-  playSuggestion: function (id) {
+  // actor: name of the DJ who asked for it (the host by default)
+  playSuggestion: function (id, actor) {
+    if (this.isDj()) {
+      this.sendToHost({ t: "dj", op: "sg-play", id: id });
+      return;
+    }
     if (!this.isHost) return;
     const it = this.suggestions.find(function (s) { return s.id === id; });
     if (!it) {
@@ -1298,11 +1395,15 @@ const Engine = {
     }
     try { Spicetify.Player.playUri(it.uri); } catch (e) { console.error(e); }
     this.removeSuggestion(id);
-    this.announce("played", { actor: this.localName, name: it.name, by: it.by });
+    this.announce("played", { actor: actor || this.localName, name: it.name, by: it.by });
   },
 
   // Añade la sugerencia (o todas las canciones del álbum/playlist) a la cola del anfitrión
-  queueSuggestion: function (id) {
+  queueSuggestion: function (id, actor) {
+    if (this.isDj()) {
+      this.sendToHost({ t: "dj", op: "sg-queue", id: id });
+      return Promise.resolve(null);
+    }
     if (!this.isHost) return Promise.resolve(t("only_host_queue"));
     const self = this;
     const it = this.suggestions.find(function (s) { return s.id === id; });
@@ -1314,12 +1415,129 @@ const Engine = {
       if (!uris.length) throw new Error("vacío");
       return addUrisToQueue(uris).then(function () {
         self.removeSuggestion(id);
-        self.announce(uris.length > 1 ? "queued_many" : "queued", { actor: self.localName, name: it.name, count: uris.length });
+        self.announce(uris.length > 1 ? "queued_many" : "queued", { actor: actor || self.localName, name: it.name, count: uris.length });
         return null;
       });
     }).catch(function () {
       return t("queue_failed");
     });
+  },
+
+  // ---------- DJ ----------
+  // The host gives the role and checks it on every request: a guest can't grant it to themselves
+  isDj: function () {
+    const me = this.peer && this.peer.id;
+    return !this.isHost && this.ready && this.participants.some(function (p) { return p.id === me && p.isDj; });
+  },
+
+  // Returns an error text, or null
+  setDj: function (pid, on) {
+    if (!this.isHost) return null;
+    const p = this.participants.find(function (x) { return x.id === pid; });
+    if (!p || p.isHost || p.isDj === !!on) return null;
+    if (on && !p.djOk) return t("dj_needs_app", { name: p.name });
+    p.isDj = !!on;
+    const cid = this.peerCid[pid];
+    if (cid && on) this.djCids[cid] = true;
+    else if (cid) delete this.djCids[cid];
+    this.broadcastParticipants();
+    this.announce(on ? "dj_on" : "dj_off", { actor: this.localName, name: p.name });
+    this.sendInfo(this.connections[pid], on ? "dj_on" : "dj_off");
+    return null;
+  },
+
+  // DJ: ask the host to play something now, or to add it to the room's queue
+  djSend: function (op, uri) {
+    if (!this.isDj()) return t("info_dj_no");
+    const clean = cleanDjUri(uri);
+    if (!clean) return t("only_suggestable");
+    this.sendToHost({ t: "dj", op: op, uri: clean });
+    return null;
+  },
+
+  // The DJ's own Spotify changed song. true if it was theirs and the host was told
+  djSongChanged: function () {
+    if (!this.isDj()) return false;
+    if (this.pending && Date.now() < this.pending.until) return false; // following the host
+    const cur = trackMeta();
+    const old = this.lastRemoteMeta && this.lastRemoteMeta.uri;
+    if (!cur || cur.uri === old) return false;
+    const kind = classifyDjChange();
+    if (!kind) return false;
+    this.djHold = { want: kind === "pick" ? cur.uri : null, old: old, until: Date.now() + DJ_HOLD_MS };
+    this.sendToHost(kind === "pick" ? { t: "dj", op: "play", uri: cur.uri } : { t: "dj", op: "next" });
+    return true;
+  },
+
+  // Until the host has switched, its state still carries the old song: don't jump back to it
+  djHolding: function (uri) {
+    const h = this.djHold;
+    if (!h) return false;
+    if (Date.now() < h.until && (h.want ? uri !== h.want : uri === h.old)) return true;
+    this.djHold = null;
+    return false;
+  },
+
+  // Host: request from a guest
+  hostDjRequest: function (conn, member, m) {
+    const self = this;
+    if (!member.isDj) {
+      this.sendInfo(conn, "dj_no");
+      return;
+    }
+    if (!allowRate(this.rate, conn.peer + ":dj", 10, 1)) {
+      this.sendInfo(conn, "dj_wait");
+      return;
+    }
+    if (m.op === "next") {
+      this.lastAnnounced = true;
+      try { Spicetify.Player.next(); } catch (e) { console.error(e); }
+      this.announce("dj_skip", { actor: member.name });
+      return;
+    }
+    if (m.op === "sg-play" || m.op === "sg-queue") {
+      if (typeof m.id !== "string" || !this.suggestions.some(function (s) { return s.id === m.id; })) {
+        this.sendInfo(conn, "dj_gone");
+        return;
+      }
+      if (m.op === "sg-play") {
+        this.lastAnnounced = true;
+        this.playSuggestion(m.id, member.name);
+        return;
+      }
+      this.queueSuggestion(m.id, member.name).then(function (err) {
+        self.sendInfo(conn, err ? "dj_queue_failed" : "dj_queued");
+      });
+      return;
+    }
+    const uri = cleanDjUri(m.uri);
+    if (!uri) {
+      this.sendInfo(conn, "invalid");
+      return;
+    }
+    // The host looks the name up itself, as with suggestions
+    const named = parseSpotifyRef(uri) ? fetchItemMeta(uri) : Promise.resolve(null);
+    if (m.op === "play") {
+      // Playing it also resumes a paused room; without this the chat would credit the host
+      this.lastAnnounced = true;
+      try { Spicetify.Player.playUri(uri); } catch (e) { console.error(e); }
+      named.then(function (it) {
+        if (self.isHost && self.ready) self.announce("dj_play", { actor: member.name, name: it && it.name });
+      });
+      return;
+    }
+    if (m.op === "queue") {
+      const episode = !parseSpotifyRef(uri);
+      Promise.all([episode ? [uri] : resolveTrackUris(uri), named]).then(function (r) {
+        if (!self.isHost || !self.ready) return;
+        if (!r[0].length) throw new Error("empty");
+        const count = Math.min(r[0].length, QUEUE_MAX);
+        return addUrisToQueue(r[0]).then(function () {
+          self.announce(count > 1 ? "queued_many" : "queued", { actor: member.name, name: r[1] && r[1].name, count: count });
+          self.sendInfo(conn, "dj_queued");
+        });
+      }).catch(function () { self.sendInfo(conn, "dj_queue_failed"); });
+    }
   },
 
   // Cierra cualquier conexión previa antes de crear/unirse a otra sala
@@ -1339,6 +1557,8 @@ const Engine = {
     this.redirects = 0;
     this.chatLog = [];
     this.suggestions = [];
+    this.djCids = dict();
+    this.djHold = null;
   },
 
   makePeer: function (id) {
@@ -1429,6 +1649,11 @@ const Engine = {
         if (opts.restore) {
           self.chatLog = cleanChatLog(opts.restore.chat, 50);
           self.suggestions = cleanSuggestionList(opts.restore.suggestions);
+          if (Array.isArray(opts.restore.djs)) {
+            opts.restore.djs.slice(0, 100).forEach(function (cid) {
+              if (/^[A-Z0-9]{16}$/.test(cid)) self.djCids[cid] = true;
+            });
+          }
         }
         self.ready = true;
         self.attach(peer);
@@ -1502,7 +1727,7 @@ const Engine = {
     const conn = this.peer.connect(hostId, { reliable: true });
     this.hostConn = conn;
     conn.on("open", function () {
-      self.send(conn, { t: "hello", v: APP_VERSION, cid: getClientId(), name: self.localName, avatar: self.localAvatar, user: self.localUser, pwh: self.pwHash, code: self.code });
+      self.send(conn, { t: "hello", v: APP_VERSION, dj: 1, cid: getClientId(), name: self.localName, avatar: self.localAvatar, user: self.localUser, pwh: self.pwHash, code: self.code });
     });
     conn.on("data", function (raw) {
       // Solo cuenta lo que llega por la conexión actual con el anfitrión
@@ -1625,8 +1850,13 @@ const Engine = {
           avatar: safeAvatar(m.avatar),
           user: user,
           ver: cleanNumber(m.v, 0, 1000) || 0,
-          isHost: false
+          isHost: false,
+          isDj: !!(cid && this.djCids[cid]),
+          djOk: m.dj === 1
         });
+      } else if (cid && this.participants.some(function (p) { return p.id === pid && p.isDj; })) {
+        // The room changed host: the new one learns which installation the DJ is
+        this.djCids[cid] = true;
       }
       this.participants.forEach(function (p) { p.isHost = p.id === self.peer.id; });
       this.send(conn, {
@@ -1665,6 +1895,10 @@ const Engine = {
         return;
       }
       this.hostSuggestFromGuest(conn, member, m.item);
+      return;
+    }
+    if (m.t === "dj") {
+      this.hostDjRequest(conn, member, m);
       return;
     }
     if (m.t === "control") {
@@ -1812,6 +2046,7 @@ const Engine = {
     this.emit("state", st);
     // Anuncio, archivo local u otra cosa que no se puede seguir: se deja todo como está
     if (st.meta && !st.meta.uri) return;
+    if (st.meta && this.djHolding(st.meta.uri)) return;
     try {
       // Lo que tarda el mensaje en llegar: el anfitrión ya va un poco más adelante
       const target = typeof st.pos === "number"
@@ -1889,6 +2124,7 @@ const Engine = {
   kick: function (pid) {
     if (!this.isHost || !this.peer || pid === this.peer.id) return;
     const c = this.connections[pid];
+    if (this.peerCid[pid]) delete this.djCids[this.peerCid[pid]];
     if (c) {
       this.send(c, { t: "kick" });
       setTimeout(function () { try { c.close(); } catch (e) {} }, 250);
@@ -1904,10 +2140,11 @@ const Engine = {
     this.isHost = false;
     this.hostId = newHost;
     const newList = this.participants.map(function (p) {
-      return { id: p.id, name: p.name, avatar: p.avatar, user: p.user, ver: p.ver, isHost: p.id === newHost };
+      return { id: p.id, name: p.name, avatar: p.avatar, user: p.user, ver: p.ver, isHost: p.id === newHost, isDj: !!p.isDj && p.id !== newHost, djOk: p.id === self.peer.id || !!p.djOk };
     });
     this.sendAll({ t: "host-change", hostId: newHost, list: newList });
     this.participants = newList;
+    this.djCids = dict();
     this.emit("participants");
     this.emit("role");
     Object.keys(this.connections).forEach(function (k) {
@@ -1919,10 +2156,18 @@ const Engine = {
 
   becomeHost: function (list) {
     const self = this;
+    // The old host closes this connection right away. Letting go of it first keeps that from looking
+    // like a lost host, which left the new host "reconnecting" to its own room.
+    const old = this.hostConn;
+    this.hostConn = null;
+    if (old) setTimeout(function () { try { old.close(); } catch (e) {} }, 500);
+    this.reconnecting = null;
     this.isHost = true;
     this.ready = true;
     this.hostId = this.peer.id;
     this.connections = dict();
+    this.djCids = dict();
+    this.djHold = null;
     // La lista viene del anfitrión anterior: se valida como cualquier otro dato de la red
     const src = cleanParticipants(list);
     if (!src.some(function (p) { return p.id === self.peer.id; })) {
@@ -1930,6 +2175,7 @@ const Engine = {
     }
     this.participants = src.map(function (p) {
       p.isHost = p.id === self.peer.id;
+      if (p.isHost) p.isDj = false;
       return p;
     });
     try { this.lastAnnounced = Spicetify.Player.isPlaying(); } catch (e) {}
@@ -2019,6 +2265,8 @@ const Engine = {
     this.localControlUntil = 0;
     this.lastRemoteMeta = null;
     this.pending = null;
+    this.djCids = dict();
+    this.djHold = null;
     this.emit("left");
   }
 };
@@ -2051,10 +2299,32 @@ function registerContextMenu() {
       });
     },
     function (uris) {
-      return Engine.ready && !Engine.isHost && uris.length > 0 &&
+      return Engine.ready && !Engine.isHost && !Engine.isDj() && uris.length > 0 &&
         uris.every(function (u) { return !!parseSpotifyRef(u); });
     }
   ).register();
+}
+
+// DJ: right-click → play for the room / add to the room's queue
+function registerDjMenu() {
+  if (!Spicetify.ContextMenu || window.__ltDjMenu) return;
+  window.__ltDjMenu = true;
+  function add(label, op, max) {
+    new Spicetify.ContextMenu.Item(
+      t(label),
+      function (uris) {
+        uris.slice(0, max).forEach(function (u) {
+          const err = Engine.djSend(op, u);
+          if (err) Spicetify.showNotification(err, true);
+        });
+      },
+      function (uris) {
+        return Engine.isDj() && uris.length > 0 && uris.length <= max && uris.every(function (u) { return !!cleanDjUri(u); });
+      }
+    ).register();
+  }
+  add("menu_dj_play", "play", 1);
+  add("menu_dj_queue", "queue", 10);
 }
 
 let playerHooksAdded = false;
@@ -2078,11 +2348,13 @@ function addPlayerHooks() {
       } catch (e) {}
     }
     if (Engine.isHost && Engine.ready) Engine.broadcastState();
-    else if (!Engine.isHost && Engine.ready && !applying) Engine.sendToHost({ t: "sync-req" });
+    else if (!Engine.isHost && Engine.ready && !Engine.djSongChanged() && !applying) Engine.sendToHost({ t: "sync-req" });
+    notePlayback();
     Engine.emit("track");
   });
   let lastProg = null;
   Spicetify.Player.addEventListener("onprogress", function () {
+    notePlayback();
     if (!Engine.isHost || !Engine.ready) { lastProg = null; return; }
     const now = Date.now();
     let pos = 0;
@@ -2231,6 +2503,7 @@ function init() {
   };
   addPlayerHooks();
   registerContextMenu();
+  registerDjMenu();
   setupTopbar();
   Engine.resumeSession();
   // La versión descargada arrancó bien: se quita la marca de "arrancando"

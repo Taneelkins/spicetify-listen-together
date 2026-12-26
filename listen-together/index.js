@@ -5,8 +5,8 @@ const { useState, useEffect, useRef } = react;
 
 // Debe coincidir con APP_VERSION de engine.js
 const UI_BUILD = 13;
-const UPDATE_KEY = "listen-together:update";
-const UPDATE_BOOT_KEY = "listen-together:update-booting";
+const UPDATE_KEY = "listen-together:dj-update";
+const UPDATE_BOOT_KEY = "listen-together:dj-update-booting";
 
 const STROKED = {
   headphones: [
@@ -169,6 +169,8 @@ function App() {
   const [progress, setProgress] = useState(0);
   const [playing, setPlaying] = useState(false);
   const chatEndRef = useRef(null);
+  const selfId = Engine.peer && Engine.peer.id;
+  const isDj = !isHost && participants.some(function (p) { return p.id === selfId && p.isDj; });
 
   useEffect(function () {
     addPlayerHooks();
@@ -383,8 +385,29 @@ function App() {
     }).finally(function () { setSuggestBusy(false); });
   }
 
+  // DJ: what is pasted or dropped goes straight to the room
+  function djSubmit(op) {
+    const uris = suggestInput.split(/\s+/).filter(function (tok) { return !!parseSpotifyRef(tok); });
+    djSendAll(op, uris);
+  }
+
+  function djSendAll(op, uris) {
+    if (!uris.length) {
+      flashSuggestMsg(tx("paste_link"), true);
+      return;
+    }
+    let err = null;
+    uris.slice(0, op === "play" ? 1 : 10).forEach(function (u) { err = Engine.djSend(op, u) || err; });
+    if (err) flashSuggestMsg(err, true);
+    else setSuggestInput("");
+  }
+
   function submitSuggestion(e) {
     e.preventDefault();
+    if (isDj) {
+      djSubmit("queue");
+      return;
+    }
     const uris = suggestInput.split(/\s+/).filter(function (tok) { return !!parseSpotifyRef(tok); });
     addSuggestions(uris);
   }
@@ -400,7 +423,8 @@ function App() {
       seen[r.uri] = true;
       return true;
     }).map(function (r) { return r.uri; });
-    addSuggestions(uris);
+    if (isDj) djSendAll("queue", uris);
+    else addSuggestions(uris);
   }
 
   function sendChat(e) {
@@ -526,9 +550,9 @@ function App() {
           react.createElement("div", { className: "lt-p-info" },
             react.createElement("span", { className: "lt-p-name" }, p.name),
             react.createElement("span", {
-              className: "lt-p-status" + (isRoomHost ? " is-host" : outdated ? " is-old" : ""),
+              className: "lt-p-status" + (isRoomHost ? " is-host" : outdated ? " is-old" : p.isDj ? " is-dj" : ""),
               title: outdated ? tx("outdated_hint") : undefined
-            }, isRoomHost ? tx("host") : outdated ? tx("outdated") : tx("in_room")))),
+            }, isRoomHost ? tx("host") : outdated ? tx("outdated") : p.isDj ? tx("dj") : tx("in_room")))),
           isHost && !isRoomHost && !isSelf &&
             react.createElement("div", { className: "lt-p-actions" },
               react.createElement("button", {
@@ -544,7 +568,16 @@ function App() {
                     Engine.transferHost(p.id);
                   }
                 }
-              }, icon("crown", 14)))
+              }, icon("crown", 14)),
+              react.createElement("button", {
+                className: "lt-icon-btn lt-dj-btn" + (p.isDj ? " is-on" : ""),
+                title: p.isDj ? tx("remove_dj") : tx("make_dj"),
+                "aria-pressed": !!p.isDj,
+                onClick: function () {
+                  const err = Engine.setDj(p.id, !p.isDj);
+                  if (err) Spicetify.showNotification(err, true);
+                }
+              }, icon("headphones", 14)))
         );
       })
     : react.createElement("div", { className: "lt-empty" }, tx("nobody_else"));
@@ -587,7 +620,7 @@ function App() {
           title: playing ? tx("pause_all") : tx("resume_all")
         }, iconFill(playing ? "pause" : "play", 24)),
         react.createElement("div", { className: "lt-host-hint" },
-          isHost ? tx("you_control") : tx("guest_hint"))))
+          isHost ? tx("you_control") : isDj ? tx("dj_hint") : tx("guest_hint"))))
   );
 
   const myId = Engine.peer && Engine.peer.id;
@@ -609,18 +642,19 @@ function App() {
               tx("type_" + it.type) + (it.sub ? " · " + it.sub : "")),
             react.createElement("span", { className: "lt-sg-by" }, tx("suggested_by", { name: it.by }))),
           react.createElement("div", { className: "lt-sg-actions" },
-            isHost && react.createElement("button", {
+            (isHost || isDj) && react.createElement("button", {
               className: "lt-sg-play",
               title: tx("play_now"),
               onClick: function () { Engine.playSuggestion(it.id); }
             }, iconFill("play", 16)),
-            isHost && react.createElement("button", {
+            (isHost || isDj) && react.createElement("button", {
               className: "lt-icon-btn lt-sg-queue",
               title: it.type === "track" ? tx("add_queue") : tx("add_queue_all"),
               onClick: function () {
                 Engine.queueSuggestion(it.id).then(function (err) {
                   if (err) Spicetify.showNotification(err, true);
-                  else Spicetify.showNotification(tx("added_queue"));
+                  // A DJ gets the answer from the host
+                  else if (isHost) Spicetify.showNotification(tx("added_queue"));
                 });
               }
             }, icon("queue", 15)),
@@ -660,8 +694,8 @@ function App() {
   },
     react.createElement("div", { className: "lt-panel-h" },
       icon("list", 15),
-      react.createElement("h3", null, tx("suggestions")),
-      react.createElement("span", { className: "lt-count" }, suggestions.length)),
+      react.createElement("h3", null, isDj ? tx("dj_panel") : tx("suggestions")),
+      (!isDj || suggestions.length > 0) && react.createElement("span", { className: "lt-count" }, suggestions.length)),
     react.createElement("form", { className: "lt-chat-in lt-sg-form", onSubmit: submitSuggestion },
       react.createElement("input", {
         type: "text",
@@ -669,17 +703,23 @@ function App() {
         placeholder: tx("suggest_ph"),
         onChange: function (e) { setSuggestInput(e.target.value); }
       }),
+      isDj && react.createElement("button", {
+        type: "button",
+        className: "lt-send",
+        title: tx("play_now"),
+        onClick: function () { djSubmit("play"); }
+      }, iconFill("play", 18)),
       react.createElement("button", {
         type: "submit",
-        className: "lt-send",
-        title: tx("suggest_btn"),
+        className: "lt-send" + (isDj ? " lt-send-alt" : ""),
+        title: isDj ? tx("add_queue") : tx("suggest_btn"),
         disabled: suggestBusy
-      }, icon("plus", 16))),
+      }, icon(isDj ? "queue" : "plus", 16))),
     suggestMsg
       ? react.createElement("div", { className: "lt-sg-msg" + (suggestMsg.error ? " is-error" : "") }, suggestMsg.text)
       : react.createElement("div", { className: "lt-sg-hint" },
-          tx("suggest_hint")),
-    react.createElement("div", { className: "lt-sg-list" }, suggestList)
+          isDj ? tx("dj_panel_hint") : tx("suggest_hint")),
+    (!isDj || suggestions.length > 0) && react.createElement("div", { className: "lt-sg-list" }, suggestList)
   );
 
   const side = react.createElement("div", { className: "lt-side" },

@@ -1,3 +1,27 @@
+# Listen Together, with DJs
+
+A fork of [Spotify Together Rework](https://github.com/Corsixs/spicetify-listen-together) by Corsixs, itself based on [Listen Together](https://github.com/josehtz/spicetify-listen-together) by josehtz (both MIT). It adds a **DJ role**:
+
+- The host presses the headphones button next to someone's name to make them a DJ, and again to remove it.
+- When a DJ plays a song in their own Spotify, the whole room hears it. Next plays the room's queue.
+- Right-click → **Add to the room's queue** or **Play for the room**. Pasting a link or dragging a song into the app works too.
+- DJs can play or queue anyone's suggestions. The chat says who did what.
+- The host and every DJ need this version. Other guests can use the original one.
+
+Also fixed: "Make host" left the new host stuck reconnecting to their own room.
+
+**Install (Windows, in PowerShell, not as administrator):**
+
+```powershell
+iwr -useb https://raw.githubusercontent.com/Taneelkins/spicetify-listen-together/main/install.ps1 | iex
+```
+
+Run it again to update: the in-app Update button is not used by this fork. Tests: `node --test --test-force-exit tests/`.
+
+The original README follows.
+
+---
+
 # Spotify Together Rework
 
 App para [Spicetify](https://spicetify.app) que permite escuchar la misma música con amigos en tiempo real desde Spotify de escritorio. La conexión es directa entre computadoras (P2P, con [PeerJS](https://peerjs.com)), sin servidores propios.
