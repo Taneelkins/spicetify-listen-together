@@ -48,7 +48,8 @@ const STROKED = {
     ["path", { d: "M7 11V7a5 5 0 0 1 10 0v4" }]
   ],
   list: [["path", { d: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" }]],
-  queue: [["path", { d: "M3 6h13M3 12h9M3 18h9M18 11v8M14 15h8" }]]
+  queue: [["path", { d: "M3 6h13M3 12h9M3 18h9M18 11v8M14 15h8" }]],
+  top: [["path", { d: "M5 4h14M12 20V9M7 14l5-5 5 5" }]]
 };
 
 const FILLED = {
@@ -160,6 +161,7 @@ function App() {
   const [chatInput, setChatInput] = useState("");
   const [copied, setCopied] = useState(false);
   const [suggestions, setSuggestions] = useState(inRoom ? Engine.suggestions.slice() : []);
+  const [queue, setQueue] = useState(inRoom ? Engine.queue : null);
   const [suggestInput, setSuggestInput] = useState("");
   const [suggestMsg, setSuggestMsg] = useState(null);
   const [suggestBusy, setSuggestBusy] = useState(false);
@@ -210,6 +212,7 @@ function App() {
     Engine.on("suggestions", function () {
       setSuggestions(Engine.suggestions.slice());
     });
+    Engine.on("queue", function () { setQueue(Engine.queue); });
     Engine.on("chat", function () {
       setChat(Engine.chatLog.slice());
     });
@@ -539,7 +542,7 @@ function App() {
         const isRoomHost = p.isHost || p.id === Engine.hostId;
         const isSelf = Engine.peer && p.id === Engine.peer.id;
         const user = safeUser(p.user);
-        const outdated = !isSelf && !isRoomHost && (p.ver || 0) < APP_VERSION;
+        const outdated = !isSelf && !isRoomHost && ((p.ver || 0) < APP_VERSION || (p.fork || 0) < window.ListenTogether.FORK_VERSION);
         return react.createElement("div", { key: p.id, className: "lt-p" },
           react.createElement("div", {
             className: "lt-p-link" + (user ? " is-clickable" : ""),
@@ -552,7 +555,7 @@ function App() {
             react.createElement("span", {
               className: "lt-p-status" + (isRoomHost ? " is-host" : outdated ? " is-old" : p.isDj ? " is-dj" : ""),
               title: outdated ? tx("outdated_hint") : undefined
-            }, isRoomHost ? tx("host") : outdated ? tx("outdated") : p.isDj ? tx("dj") : tx("in_room")))),
+            }, isRoomHost ? tx("host") : outdated ? (p.isDj ? tx("dj") + " · " : "") + tx("outdated") : p.isDj ? tx("dj") : tx("in_room")))),
           isHost && !isRoomHost && !isSelf &&
             react.createElement("div", { className: "lt-p-actions" },
               react.createElement("button", {
@@ -722,6 +725,71 @@ function App() {
     (!isDj || suggestions.length > 0) && react.createElement("div", { className: "lt-sg-list" }, suggestList)
   );
 
+  // The host's real queue, the same for everyone. Host and DJs can change it; the rest just see it
+  const canQueue = isHost || isDj;
+
+  function queueDo(op, it) {
+    Engine.queueAction(op, it.id).then(function (err) {
+      if (err) Spicetify.showNotification(err, true);
+    });
+  }
+
+  function queueRow(it, i, list) {
+    return react.createElement("div", { key: it.id, className: "lt-sg lt-q" + (it.queued ? "" : " is-next") },
+      it.art
+        ? react.createElement("img", { className: "lt-sg-art", src: it.art, alt: "", referrerPolicy: "no-referrer" })
+        : react.createElement("div", { className: "lt-sg-art lt-sg-ph" }, icon("music", 18)),
+      react.createElement("div", { className: "lt-sg-info" },
+        react.createElement("span", { className: "lt-sg-name", title: it.name }, it.name),
+        react.createElement("span", { className: "lt-sg-sub" }, it.sub),
+        it.local
+          ? react.createElement("span", { className: "lt-sg-by is-local" }, tx("queue_local"))
+          : it.queued && it.by && react.createElement("span", { className: "lt-sg-by" }, tx("queue_added_by", { name: it.by }))),
+      canQueue && react.createElement("div", { className: "lt-sg-actions" },
+        react.createElement("button", {
+          className: "lt-icon-btn",
+          title: tx("queue_play"),
+          "aria-label": tx("queue_play") + ": " + it.name,
+          onClick: function () { queueDo("play", it); }
+        }, iconFill("play", 15)),
+        list[0].id !== it.id && react.createElement("button", {
+          className: "lt-icon-btn",
+          title: tx("queue_top"),
+          "aria-label": tx("queue_top") + ": " + it.name,
+          onClick: function () { queueDo("top", it); }
+        }, icon("top", 15)),
+        react.createElement("button", {
+          className: "lt-icon-btn lt-q-remove",
+          title: tx("queue_remove"),
+          "aria-label": tx("queue_remove") + ": " + it.name,
+          onClick: function () { queueDo("remove", it); }
+        }, icon("x", 14))));
+  }
+
+  const queueItems = queue ? queue.items : [];
+  const queuedItems = queueItems.filter(function (it) { return it.queued; });
+  const nextItems = queueItems.filter(function (it) { return !it.queued; });
+  const queuePanel = react.createElement("div", { className: "lt-panel lt-queue" },
+    react.createElement("div", { className: "lt-panel-h" },
+      icon("queue", 15),
+      react.createElement("h3", null, tx("queue")),
+      react.createElement("span", { className: "lt-count" }, queuedItems.length + (queue ? queue.more : 0)),
+      isHost && queuedItems.length > 0 && react.createElement("button", {
+        className: "lt-sg-clear",
+        title: tx("queue_clear_title"),
+        onClick: function () {
+          if (!window.confirm(tx("queue_clear_confirm"))) return;
+          Engine.clearQueue().then(function (err) { if (err) Spicetify.showNotification(err, true); });
+        }
+      }, tx("clear"))),
+    react.createElement("div", { className: "lt-sg-list" },
+      !queuedItems.length && react.createElement("div", { className: "lt-empty" },
+        !queue && !isHost ? tx("queue_no_host") : tx("queue_empty")),
+      queuedItems.map(function (it, i) { return queueRow(it, i, queueItems); }),
+      queue && queue.more > 0 && react.createElement("div", { className: "lt-empty" }, tx("queue_more", { n: queue.more })),
+      nextItems.length > 0 && react.createElement("div", { className: "lt-q-divider" }, tx("queue_up_next")),
+      nextItems.map(function (it, i) { return queueRow(it, i, queueItems); })));
+
   const side = react.createElement("div", { className: "lt-side" },
     react.createElement("div", { className: "lt-panel" },
       react.createElement("div", { className: "lt-panel-h" },
@@ -772,7 +840,7 @@ function App() {
     updateBanner,
     notice && react.createElement("div", { className: "lt-notice" }, notice),
     react.createElement("div", { className: "lt-room-grid" },
-      react.createElement("div", { className: "lt-main" }, stage, suggestPanel),
+      react.createElement("div", { className: "lt-main" }, stage, queuePanel, suggestPanel),
       side)
   );
 }

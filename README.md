@@ -5,6 +5,7 @@ A fork of [Spotify Together Rework](https://github.com/Corsixs/spicetify-listen-
 - The host presses the headphones button next to someone's name to make them a DJ, and again to remove it.
 - When a DJ plays a song in their own Spotify, the whole room hears it. Next plays the room's queue.
 - Right-click → **Add to the room's queue** or **Play for the room**. Pasting a link or dragging a song into the app works too.
+- **Shared queue:** everyone sees the host's real queue, who added each song, and what comes after it. The host and DJs can remove a song, move it up to play next, or play it now. Only the host can clear it.
 - DJs can play or queue anyone's suggestions. The chat says who did what.
 - The host and every DJ need this version. Other guests can use the original one.
 
@@ -16,7 +17,7 @@ Also fixed: "Make host" left the new host stuck reconnecting to their own room.
 iwr -useb https://raw.githubusercontent.com/Taneelkins/spicetify-listen-together/main/install.ps1 | iex
 ```
 
-Run it again to update: the in-app Update button is not used by this fork. Tests: `node --test --test-force-exit tests/`.
+Run it again to update: the in-app Update button is not used by this fork. Tests: `node --test --test-force-exit "tests/*.test.mjs"`.
 
 The original README follows.
 

@@ -122,6 +122,23 @@ const STRINGS = {
     sys_dj_off: "🎧 {actor} le quitó el DJ a {name}",
     sys_dj_play: "▶ {actor} puso {name}",
     sys_dj_skip: "⏭ {actor} saltó la canción",
+    sys_q_removed: "➖ {actor} quitó {name} de la cola",
+    sys_q_top: "⏫ {actor} puso {name} como la siguiente",
+    sys_q_cleared: "🗑 {actor} vació la cola",
+    info_q_gone: "Esa canción ya no está en la cola",
+    info_q_failed: "Spotify no dejó cambiar la cola",
+    queue: "Cola",
+    queue_up_next: "Después",
+    queue_empty: "La cola está vacía",
+    queue_added_by: "Añadida por {name}",
+    queue_local: "Solo en el PC del anfitrión",
+    queue_more: "y {n} más",
+    queue_no_host: "El anfitrión tiene que actualizar la app para compartir la cola",
+    queue_play: "Reproducir ahora para todos",
+    queue_top: "Poner como la siguiente",
+    queue_remove: "Quitar de la cola",
+    queue_clear_title: "Vaciar la cola",
+    queue_clear_confirm: "¿Quitar de la cola todo lo que se añadió?",
     info_dj_on: "Ahora eres DJ de esta sala",
     info_dj_off: "Ya no eres DJ de esta sala",
     info_dj_no: "No eres DJ de esta sala",
@@ -260,6 +277,23 @@ const STRINGS = {
     sys_dj_off: "🎧 {actor} removed {name} as DJ",
     sys_dj_play: "▶ {actor} played {name}",
     sys_dj_skip: "⏭ {actor} skipped the song",
+    sys_q_removed: "➖ {actor} removed {name} from the queue",
+    sys_q_top: "⏫ {actor} moved {name} up to play next",
+    sys_q_cleared: "🗑 {actor} cleared the queue",
+    info_q_gone: "That song is no longer in the queue",
+    info_q_failed: "Spotify didn't allow that queue change",
+    queue: "Queue",
+    queue_up_next: "Up next",
+    queue_empty: "The queue is empty",
+    queue_added_by: "Added by {name}",
+    queue_local: "Only on the host's PC",
+    queue_more: "and {n} more",
+    queue_no_host: "The host needs to update the app to share the queue",
+    queue_play: "Play now for everyone",
+    queue_top: "Play next",
+    queue_remove: "Remove from queue",
+    queue_clear_title: "Clear the queue",
+    queue_clear_confirm: "Remove everything that was added to the queue?",
     info_dj_on: "You're now a DJ in this room",
     info_dj_off: "You're no longer a DJ in this room",
     info_dj_no: "You're not a DJ in this room",
@@ -487,7 +521,8 @@ function cleanParticipant(p) {
     ver: cleanNumber(p.ver, 0, 1000) || 0,
     isHost: p.isHost === true,
     isDj: p.isDj === true,
-    djOk: p.djOk === true
+    djOk: p.djOk === true,
+    fork: cleanNumber(p.fork, 0, 1000) || 0
   };
 }
 
@@ -508,10 +543,10 @@ function cleanParticipants(list) {
 // Avisos que viajan con código para que cada uno los vea en su idioma (junto al texto en español,
 // que es lo que muestran las versiones anteriores)
 const INFO_CODES = new Set(["sent", "invalid", "dup", "full", "max", "wait",
-  "dj_on", "dj_off", "dj_no", "dj_queued", "dj_queue_failed", "dj_gone", "dj_wait"]);
+  "dj_on", "dj_off", "dj_no", "dj_queued", "dj_queue_failed", "dj_gone", "dj_wait", "q_gone", "q_failed"]);
 const DENY_CODES = new Set(["password", "locked", "full"]);
 const SYS_CODES = new Set(["played", "queued", "queued_many", "paused", "resumed",
-  "dj_on", "dj_off", "dj_play", "dj_skip"]);
+  "dj_on", "dj_off", "dj_play", "dj_skip", "q_removed", "q_top", "q_cleared"]);
 
 function cleanSysArgs(a) {
   const args = a && typeof a === "object" ? a : {};
@@ -880,6 +915,72 @@ function classifyDjChange() {
   return item.provider === "autoplay" ? "next" : "pick";
 }
 
+// ---------- Shared queue ----------
+// The room's queue is the one in the host's Spotify. The host sends a copy to everyone; changes are
+// always made by the host, looking the song up again by its id.
+const QUEUE_SHOW = 50;      // songs added by hand
+const QUEUE_SHOW_NEXT = 15; // what comes after them (the host's playlist)
+
+function playerApi() {
+  return (Spicetify.Platform && Spicetify.Platform.PlayerAPI) || {};
+}
+
+// The host's queue: { items to share, more: how many aren't shown, refs: id -> song in Spotify }
+function readQueue(addedBy, me) {
+  let q = null;
+  try { q = playerApi().getQueue && playerApi().getQueue(); } catch (e) {}
+  if (!q) return null;
+  const refs = dict();
+  const seen = dict();
+  const credits = addedBy.slice();
+  function item(it, queued) {
+    const base = (it.uid || "") + "|" + it.uri;
+    seen[base] = (seen[base] || 0) + 1;
+    const id = hashStr(base + "|" + seen[base]);
+    refs[id] = { uri: it.uri, uid: it.uid || null };
+    let by = null;
+    if (queued) {
+      const c = credits.findIndex(function (x) { return x.uri === it.uri; });
+      by = c >= 0 ? credits.splice(c, 1)[0].by : me;
+    }
+    const album = it.album || {};
+    return {
+      id: id,
+      name: cleanText(it.name, 140) || t("type_track"),
+      sub: cleanText((it.artists || []).map(function (a) { return a && a.name; }).filter(Boolean).join(", "), 140),
+      art: safeAvatar(pickImage(it.images) || pickImage(album.images)),
+      queued: queued,
+      by: by,
+      local: !cleanPlayableUri(it.uri)
+    };
+  }
+  const queued = q.queued || [];
+  const next = q.nextUp || [];
+  const items = queued.slice(0, QUEUE_SHOW).map(function (it) { return item(it, true); })
+    .concat(next.slice(0, QUEUE_SHOW_NEXT).map(function (it) { return item(it, false); }));
+  return { items: items, more: Math.max(0, queued.length - QUEUE_SHOW), refs: refs };
+}
+
+function cleanQueue(q) {
+  if (!q || typeof q !== "object" || !Array.isArray(q.items)) return null;
+  const seen = new Set();
+  const items = [];
+  q.items.slice(0, QUEUE_SHOW + QUEUE_SHOW_NEXT).forEach(function (it) {
+    if (!it || typeof it !== "object" || typeof it.id !== "string" || !/^[a-z0-9]{1,16}$/.test(it.id) || seen.has(it.id)) return;
+    seen.add(it.id);
+    items.push({
+      id: it.id,
+      name: cleanText(it.name, 140) || t("type_track"),
+      sub: cleanText(it.sub, 140),
+      art: safeAvatar(it.art),
+      queued: it.queued === true,
+      by: cleanName(it.by) || null,
+      local: it.local === true
+    });
+  });
+  return { items: items, more: Math.floor(cleanNumber(q.more, 0, 10000) || 0) };
+}
+
 function fmt(ms) {
   const m = Math.floor((ms || 0) / 60000);
   const s = Math.floor(((ms || 0) % 60000) / 1000);
@@ -890,6 +991,8 @@ function fmt(ms) {
 const DRIFT_MS = 1000;
 // Se envía en el "hello" para detectar invitados con una versión vieja de la app
 const APP_VERSION = 13;
+// Version of this fork: 1 = DJs, 2 = shared queue. APP_VERSION stays that of the original app
+const FORK_VERSION = 2;
 
 // Límites contra abusos de quien tenga el código de la sala
 const MAX_PENDING = 10;            // conexiones que aún no se identificaron
@@ -1020,6 +1123,9 @@ const Engine = {
   creator: false,
   djCids: dict(),
   djHold: null,
+  queue: null,
+  queueSent: "",
+  queueBy: [],
   updateAvailable: null,
   updating: false,
   resuming: null,
@@ -1413,8 +1519,10 @@ const Engine = {
     }
     return resolveTrackUris(it.uri).then(function (uris) {
       if (!uris.length) throw new Error("vacío");
+      self.creditQueue(uris, actor || self.localName);
       return addUrisToQueue(uris).then(function () {
         self.removeSuggestion(id);
+        self.refreshQueue();
         self.announce(uris.length > 1 ? "queued_many" : "queued", { actor: actor || self.localName, name: it.name, count: uris.length });
         return null;
       });
@@ -1495,6 +1603,12 @@ const Engine = {
       this.announce("dj_skip", { actor: member.name });
       return;
     }
+    if (m.op === "q-remove" || m.op === "q-top" || m.op === "q-play") {
+      this.hostQueueAction(m.op.slice(2), m.id, member.name).then(function (code) {
+        if (code) self.sendInfo(conn, code);
+      });
+      return;
+    }
     if (m.op === "sg-play" || m.op === "sg-queue") {
       if (typeof m.id !== "string" || !this.suggestions.some(function (s) { return s.id === m.id; })) {
         this.sendInfo(conn, "dj_gone");
@@ -1532,12 +1646,104 @@ const Engine = {
         if (!self.isHost || !self.ready) return;
         if (!r[0].length) throw new Error("empty");
         const count = Math.min(r[0].length, QUEUE_MAX);
+        self.creditQueue(r[0], member.name);
         return addUrisToQueue(r[0]).then(function () {
+          self.refreshQueue();
           self.announce(count > 1 ? "queued_many" : "queued", { actor: member.name, name: r[1] && r[1].name, count: count });
           self.sendInfo(conn, "dj_queued");
         });
       }).catch(function () { self.sendInfo(conn, "dj_queue_failed"); });
     }
+  },
+
+  // ---------- Shared queue ----------
+  // Host: share the queue if it changed
+  refreshQueue: function () {
+    if (!this.isHost || !this.ready) return;
+    this.pruneCredits();
+    const q = readQueue(this.queueBy, this.localName);
+    if (!q) return;
+    const shared = { items: q.items, more: q.more };
+    const json = JSON.stringify(shared);
+    if (json === this.queueSent) return;
+    this.queueSent = json;
+    this.queue = shared;
+    this.sendAll({ t: "queue", queue: shared });
+    this.emit("queue");
+  },
+
+  resetQueue: function () {
+    this.queue = null;
+    this.queueSent = "";
+    this.queueBy = [];
+  },
+
+  // Host: remember who added these songs
+  creditQueue: function (uris, by) {
+    const at = Date.now();
+    this.queueBy = this.queueBy.concat(uris.slice(0, QUEUE_MAX).map(function (u) { return { uri: u, by: by, at: at }; })).slice(-500);
+  },
+
+  // Forget the ones that already left the queue (recent ones may not have reached it yet)
+  pruneCredits: function () {
+    let there;
+    try { there = playerApi().getQueue().queued.map(function (x) { return x.uri; }); } catch (e) { return; }
+    const now = Date.now();
+    this.queueBy = this.queueBy.filter(function (c) { return now - c.at < 10000 || there.indexOf(c.uri) >= 0; });
+  },
+
+  // op: "remove", "top" (play next) or "play" (now). Resolves to an error text, or null
+  queueAction: function (op, id) {
+    if (this.isDj()) {
+      this.sendToHost({ t: "dj", op: "q-" + op, id: id });
+      return Promise.resolve(null);
+    }
+    if (!this.isHost) return Promise.resolve(t("info_dj_no"));
+    return this.hostQueueAction(op, id, this.localName).then(function (code) { return code ? t("info_" + code) : null; });
+  },
+
+  // Resolves to the code of the problem, or null
+  hostQueueAction: function (op, id, actor) {
+    const self = this;
+    const api = playerApi();
+    const q = readQueue(this.queueBy, this.localName);
+    const ref = q && typeof id === "string" ? q.refs[id] : null;
+    if (!ref) {
+      this.queueSent = "";
+      this.refreshQueue();
+      return Promise.resolve("q_gone");
+    }
+    const shown = q.items.find(function (it) { return it.id === id; });
+    return Promise.resolve().then(function () {
+      if (op === "remove") return api.removeFromQueue([ref]);
+      if (op === "play") {
+        self.lastAnnounced = true;
+        return api.skipToNext(ref);
+      }
+      const first = q.items[0].id;
+      return first === id ? null : api.reorderQueue([ref], { before: q.refs[first] });
+    }).then(function () {
+      self.announce(op === "remove" ? "q_removed" : op === "play" ? "dj_play" : "q_top", { actor: actor, name: shown.name });
+      self.refreshQueue();
+      return null;
+    }).catch(function (e) {
+      console.warn("[Listen Together] queue change failed:", e);
+      self.queueSent = "";
+      self.refreshQueue();
+      return "q_failed";
+    });
+  },
+
+  // Host only: removes what was added by hand; the playlist behind it stays
+  clearQueue: function () {
+    if (!this.isHost) return Promise.resolve(t("only_host_queue"));
+    const self = this;
+    return Promise.resolve().then(function () { return playerApi().clearQueue(); }).then(function () {
+      self.queueBy = [];
+      self.announce("q_cleared", { actor: self.localName });
+      self.refreshQueue();
+      return null;
+    }).catch(function () { return t("info_q_failed"); });
   },
 
   // Cierra cualquier conexión previa antes de crear/unirse a otra sala
@@ -1559,6 +1765,7 @@ const Engine = {
     this.suggestions = [];
     this.djCids = dict();
     this.djHold = null;
+    this.resetQueue();
   },
 
   makePeer: function (id) {
@@ -1590,6 +1797,7 @@ const Engine = {
       if (self.isHost) {
         self.dropSilentGuests();
         self.broadcastState();
+        self.refreshQueue();
         return;
       }
       if (self.lastHostMsgAt && Date.now() - self.lastHostMsgAt > HOST_SILENCE_MS) {
@@ -1645,7 +1853,7 @@ const Engine = {
       peer.on("open", function (id) {
         self.hostId = id;
         try { self.lastAnnounced = Spicetify.Player.isPlaying(); } catch (e) {}
-        self.participants = [{ id: id, name: self.localName, avatar: self.localAvatar, user: self.localUser, ver: APP_VERSION, isHost: true }];
+        self.participants = [{ id: id, name: self.localName, avatar: self.localAvatar, user: self.localUser, ver: APP_VERSION, fork: FORK_VERSION, isHost: true }];
         if (opts.restore) {
           self.chatLog = cleanChatLog(opts.restore.chat, 50);
           self.suggestions = cleanSuggestionList(opts.restore.suggestions);
@@ -1660,6 +1868,7 @@ const Engine = {
         peer.on("connection", function (conn) { self.handleIncoming(conn); });
         self.startHeartbeat();
         self.broadcastState();
+        self.refreshQueue();
         self.emit("participants");
         res(self.code);
       });
@@ -1727,7 +1936,7 @@ const Engine = {
     const conn = this.peer.connect(hostId, { reliable: true });
     this.hostConn = conn;
     conn.on("open", function () {
-      self.send(conn, { t: "hello", v: APP_VERSION, dj: 1, cid: getClientId(), name: self.localName, avatar: self.localAvatar, user: self.localUser, pwh: self.pwHash, code: self.code });
+      self.send(conn, { t: "hello", v: APP_VERSION, dj: 1, fork: FORK_VERSION, cid: getClientId(), name: self.localName, avatar: self.localAvatar, user: self.localUser, pwh: self.pwHash, code: self.code });
     });
     conn.on("data", function (raw) {
       // Solo cuenta lo que llega por la conexión actual con el anfitrión
@@ -1852,7 +2061,8 @@ const Engine = {
           ver: cleanNumber(m.v, 0, 1000) || 0,
           isHost: false,
           isDj: !!(cid && this.djCids[cid]),
-          djOk: m.dj === 1
+          djOk: m.dj === 1,
+          fork: cleanNumber(m.fork, 0, 1000) || 0
         });
       } else if (cid && this.participants.some(function (p) { return p.id === pid && p.isDj; })) {
         // The room changed host: the new one learns which installation the DJ is
@@ -1866,6 +2076,7 @@ const Engine = {
         hostId: this.hostId,
         list: this.participants,
         suggestions: this.suggestions,
+        queue: this.queue,
         state: playerState()
       });
       this.broadcastParticipants();
@@ -1943,6 +2154,7 @@ const Engine = {
       this.hostId = cleanPeerId(m.hostId) || conn.peer;
       this.participants = cleanParticipants(m.list);
       this.suggestions = cleanSuggestionList(m.suggestions);
+      this.queue = cleanQueue(m.queue);
       this.redirects = 0;
       this.ready = true;
       this.reconnecting = null;
@@ -1956,6 +2168,7 @@ const Engine = {
       this.emit("joined");
       this.emit("participants");
       this.emit("suggestions");
+      this.emit("queue");
       if (m.state) this.applyState(m.state);
       return;
     }
@@ -1974,6 +2187,11 @@ const Engine = {
     if (m.t === "suggestions") {
       this.suggestions = cleanSuggestionList(m.list);
       this.emit("suggestions");
+      return;
+    }
+    if (m.t === "queue") {
+      this.queue = cleanQueue(m.queue);
+      this.emit("queue");
       return;
     }
     if (m.t === "info") {
@@ -2140,11 +2358,13 @@ const Engine = {
     this.isHost = false;
     this.hostId = newHost;
     const newList = this.participants.map(function (p) {
-      return { id: p.id, name: p.name, avatar: p.avatar, user: p.user, ver: p.ver, isHost: p.id === newHost, isDj: !!p.isDj && p.id !== newHost, djOk: p.id === self.peer.id || !!p.djOk };
+      return { id: p.id, name: p.name, avatar: p.avatar, user: p.user, ver: p.ver, isHost: p.id === newHost, isDj: !!p.isDj && p.id !== newHost, djOk: p.id === self.peer.id || !!p.djOk, fork: p.fork || 0 };
     });
     this.sendAll({ t: "host-change", hostId: newHost, list: newList });
     this.participants = newList;
     this.djCids = dict();
+    this.resetQueue(); // from now on the queue is the new host's
+    this.emit("queue");
     this.emit("participants");
     this.emit("role");
     Object.keys(this.connections).forEach(function (k) {
@@ -2168,10 +2388,11 @@ const Engine = {
     this.connections = dict();
     this.djCids = dict();
     this.djHold = null;
+    this.resetQueue();
     // La lista viene del anfitrión anterior: se valida como cualquier otro dato de la red
     const src = cleanParticipants(list);
     if (!src.some(function (p) { return p.id === self.peer.id; })) {
-      src.unshift({ id: this.peer.id, name: this.localName, avatar: this.localAvatar, user: this.localUser, ver: APP_VERSION, isHost: true });
+      src.unshift({ id: this.peer.id, name: this.localName, avatar: this.localAvatar, user: this.localUser, ver: APP_VERSION, fork: FORK_VERSION, isHost: true });
     }
     this.participants = src.map(function (p) {
       p.isHost = p.id === self.peer.id;
@@ -2182,6 +2403,7 @@ const Engine = {
     this.startHeartbeat();
     this.broadcastParticipants();
     this.broadcastState();
+    this.refreshQueue();
     this.emit("role");
   },
 
@@ -2267,6 +2489,7 @@ const Engine = {
     this.pending = null;
     this.djCids = dict();
     this.djHold = null;
+    this.resetQueue();
     this.emit("left");
   }
 };
@@ -2352,6 +2575,12 @@ function addPlayerHooks() {
     notePlayback();
     Engine.emit("track");
   });
+  // Spotify says when its queue changes; the heartbeat also checks every 2 s in case it stops doing so
+  try {
+    playerApi()._events.addListener("queue_update", function () {
+      setTimeout(function () { Engine.refreshQueue(); }, 100);
+    });
+  } catch (e) {}
   let lastProg = null;
   Spicetify.Player.addEventListener("onprogress", function () {
     notePlayback();
@@ -2482,6 +2711,7 @@ function init() {
   window.ListenTogether = {
     Engine: Engine,
     APP_VERSION: APP_VERSION,
+    FORK_VERSION: FORK_VERSION,
     t: t,
     lang: getLang,
     hashStr: hashStr,

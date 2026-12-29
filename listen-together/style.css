@@ -1028,3 +1028,30 @@
   background: rgba(255, 255, 255, 0.1);
   color: #fff;
 }
+
+/* ---------- Shared queue ---------- */
+.lt-q.is-next .lt-sg-art,
+.lt-q.is-next .lt-sg-info {
+  opacity: 0.75;
+}
+
+.lt-q-divider {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--lt-dim);
+  margin: 8px 2px 0;
+}
+
+.lt-sg-by.is-local {
+  color: #f5a524;
+}
+
+.lt-q .lt-icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+.lt-q-remove:hover {
+  background: rgba(226, 33, 52, 0.7);
+  border-color: transparent;
+}
