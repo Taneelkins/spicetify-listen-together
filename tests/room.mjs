@@ -56,7 +56,7 @@ export function person(name, Peer, store = {}) {
   const ev = {};
   const pl = { uri: null, provider: "context", pos: 0, playing: false, dur: 200000, next: null };
   const item = (uri, uid, provider) => ({ uri, uid, provider, name: "Song " + uri.slice(-1), artists: [{ name: "Band" }], images: [{ url: "spotify:image:" + "0".repeat(40) }] });
-  const s = { name, pl, store, notes: [], queue: [], uids: [], uidN: 0, upNext: [], menus: {}, playCalls: [], nextCalls: 0 };
+  const s = { name, pl, store, notes: [], queue: [], uids: [], uidN: 0, upNext: [], menus: {}, playCalls: [], seeks: [], nextCalls: 0 };
   const fire = (e) => (ev[e] || []).forEach((f) => f());
   const change = (uri, provider = "context") => {
     Object.assign(pl, { uri, provider, pos: 0, playing: true });
@@ -66,12 +66,13 @@ export function person(name, Peer, store = {}) {
   s.click = (uri) => change(uri);
   s.pressNext = (uri, provider) => change(uri, provider);
   s.songEnds = (uri, provider) => { pl.pos = pl.dur - 200; fire("onprogress"); change(uri, provider); };
+  s.stops = () => { pl.playing = false; fire("onplaypause"); };
   s.progress = (pos) => { pl.pos = pos; fire("onprogress"); };
   const Player = {
     addEventListener: (e, f) => (ev[e] ||= []).push(f),
     get data() { return pl.uri ? { item: { uri: pl.uri, name: pl.uri, provider: pl.provider, artists: [] } } : null; },
     getProgress: () => pl.pos, getDuration: () => pl.dur, isPlaying: () => pl.playing,
-    seek: (p) => { pl.pos = p; },
+    seek: (p) => { s.seeks.push(p); pl.pos = p; },
     play: () => { if (!pl.playing) { pl.playing = true; fire("onplaypause"); } },
     pause: () => { if (pl.playing) { pl.playing = false; fire("onplaypause"); } },
     playUri: (u) => { s.playCalls.push(u); setTimeout(() => { const was = pl.playing; change(u); if (!was) fire("onplaypause"); }, 5); },

@@ -903,12 +903,22 @@ function notePlayback() {
   } catch (e) {}
 }
 
+// What was playing before the current song
+function songBefore(uri) {
+  return djLast && djLast.uri === uri ? djPrev : djLast;
+}
+
+// ---------- Song changes for guests ----------
+// A guest can reach the end of a song up to a second before the host. In that gap they wait in
+// silence: following the host's state would play the last second of the old song again.
+const SONG_OVER_MS = 3000;
+
 // "pick" (they chose a song), "next" (they pressed next with nothing of their own lined up) or null
 function classifyDjChange() {
   const item = Spicetify.Player.data && Spicetify.Player.data.item;
   const uri = cleanPlayableUri(item && item.uri);
   if (!uri) return null;
-  const before = djLast && djLast.uri === uri ? djPrev : djLast;
+  const before = songBefore(uri);
   // After an ad, or with nothing known about the previous song, it isn't a choice of theirs
   if (!before || !cleanPlayableUri(before.uri)) return null;
   if (before.left < DJ_NATURAL_END_MS && (!before.next || before.next === uri)) return null;
@@ -991,8 +1001,8 @@ function fmt(ms) {
 const DRIFT_MS = 1000;
 // Se envía en el "hello" para detectar invitados con una versión vieja de la app
 const APP_VERSION = 13;
-// Version of this fork: 1 = DJs, 2 = shared queue. APP_VERSION stays that of the original app
-const FORK_VERSION = 2;
+// Version of this fork: 1 = DJs, 2 = shared queue, 3 = smooth song changes. APP_VERSION stays that of the original app
+const FORK_VERSION = 3;
 
 // Límites contra abusos de quien tenga el código de la sala
 const MAX_PENDING = 10;            // conexiones que aún no se identificaron
@@ -1575,6 +1585,19 @@ const Engine = {
     this.djHold = { want: kind === "pick" ? cur.uri : null, old: old, until: Date.now() + DJ_HOLD_MS };
     this.sendToHost(kind === "pick" ? { t: "dj", op: "play", uri: cur.uri } : { t: "dj", op: "next" });
     return true;
+  },
+
+  // Guest: did the room's song just finish here, a moment before it does for the host?
+  finishedEarly: function (before) {
+    const host = this.lastRemoteMeta;
+    return !this.isHost && this.ready && !(this.pending && Date.now() < this.pending.until) &&
+      !!before && !!host && !!host.uri && before.uri === host.uri && before.left < SONG_OVER_MS;
+  },
+
+  // Quiet until the host's next song arrives; the pause is only here, not for the room
+  waitForNextSong: function () {
+    this.applyingUntil = Date.now() + 1500;
+    try { Spicetify.Player.pause(); } catch (e) {}
   },
 
   // Until the host has switched, its state still carries the old song: don't jump back to it
@@ -2265,6 +2288,8 @@ const Engine = {
     // Anuncio, archivo local u otra cosa que no se puede seguir: se deja todo como está
     if (st.meta && !st.meta.uri) return;
     if (st.meta && this.djHolding(st.meta.uri)) return;
+    // The host's song is about to end: nothing worth correcting, and going back to it would replay it
+    if (st.meta && st.playing && st.pos !== null && st.meta.duration > 0 && st.meta.duration - st.pos < SONG_OVER_MS) return;
     try {
       // Lo que tarda el mensaje en llegar: el anfitrión ya va un poco más adelante
       const target = typeof st.pos === "number"
@@ -2564,14 +2589,22 @@ function addPlayerHooks() {
       Engine.applyingUntil = Date.now() + 1500;
       try {
         if (typeof pend.pos === "number") {
-          Spicetify.Player.seek(pend.pos + (pend.playing ? Date.now() - pend.at : 0));
+          // Only a real difference is worth a jump: a small one would clip the start of the song
+          const goal = pend.pos + (pend.playing ? Date.now() - pend.at : 0);
+          if (Math.abs(goal - Spicetify.Player.getProgress()) > DRIFT_MS) Spicetify.Player.seek(goal);
         }
         if (pend.playing === false) Spicetify.Player.pause();
         else Spicetify.Player.play();
       } catch (e) {}
     }
     if (Engine.isHost && Engine.ready) Engine.broadcastState();
-    else if (!Engine.isHost && Engine.ready && !Engine.djSongChanged() && !applying) Engine.sendToHost({ t: "sync-req" });
+    else if (!Engine.isHost && Engine.ready && !Engine.djSongChanged()) {
+      if (cur && !(Engine.lastRemoteMeta && Engine.lastRemoteMeta.uri === cur.uri) && Engine.finishedEarly(songBefore(cur.uri))) {
+        Engine.waitForNextSong();
+      } else if (!applying) {
+        Engine.sendToHost({ t: "sync-req" });
+      }
+    }
     notePlayback();
     Engine.emit("track");
   });
@@ -2583,7 +2616,13 @@ function addPlayerHooks() {
   } catch (e) {}
   let lastProg = null;
   Spicetify.Player.addEventListener("onprogress", function () {
+    const was = djLast;
     notePlayback();
+    // Their Spotify is set to repeat: the song starts over instead of changing
+    if (was && djLast && was !== djLast && was.uri === djLast.uri && djLast.left - was.left > SONG_OVER_MS &&
+        Spicetify.Player.getProgress() < SONG_OVER_MS && Engine.finishedEarly(was)) {
+      Engine.waitForNextSong();
+    }
     if (!Engine.isHost || !Engine.ready) { lastProg = null; return; }
     const now = Date.now();
     let pos = 0;
@@ -2607,7 +2646,9 @@ function addPlayerHooks() {
       // Pausa/reanudación hecha por el invitado (barra de Spotify, teclas multimedia…)
       const cur = trackMeta();
       const host = Engine.lastRemoteMeta;
-      if (cur && host && cur.uri === host.uri) {
+      if (!Spicetify.Player.isPlaying() && cur && djLast && djLast.uri === cur.uri && Engine.finishedEarly(djLast)) {
+        // Their Spotify stopped because the song ended: that isn't a pause for the room
+      } else if (cur && host && cur.uri === host.uri) {
         const want = Spicetify.Player.isPlaying();
         Engine.localControlUntil = Date.now() + 2000;
         Engine.localControlWant = want;
